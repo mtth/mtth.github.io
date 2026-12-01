@@ -1,0 +1,23 @@
+name: Test
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  dotfiles:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          bash -n x/dotfiles.sh
+          bash -n .github/tests/dotfiles.sh
+          shellcheck x/dotfiles.sh .github/tests/dotfiles.sh
+          bash .github/tests/dotfiles.sh
+      - name: Test with Debian 12 GnuPG
+        run: |
+          docker run --rm --volume "$PWD:/repo:ro" --workdir /repo debian:12 \
+            bash -ec 'apt-get update -qq &&
+              apt-get install -y --no-install-recommends gnupg &&
+              bash .github/tests/dotfiles.sh'
