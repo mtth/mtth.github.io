@@ -3,9 +3,9 @@
 set -o errexit
 set -o nounset
 set -o pipefail
+
 gist_url=https://gist.githubusercontent.com/mtth/79f9e30413a4cb8b1a9fc3fe66cdf5e5
 gpg_fingerprint=94EF54462AC4228840C62D985AA4C330351F0BCD
-
 default_pager=less
 
 usage() { # [CODE] /
@@ -13,29 +13,29 @@ usage() { # [CODE] /
 	cat <<-EOF
 		Dotfiles installation utility
 
-		This script is useful to set up a temporary development environment. See
-		$gist_url for
-		more information.
+		This script is useful to set up a development environment. See
+		$gist_url
+		for more information.
 
 		Synopsis:
-		  $name -I [-m] [-d PATH]
+		  $name -I [-d PATH | -- ARG...]
 		  $name -V [-p PAGER] [PATTERN]
 		  $name -h
 
 		Commands:
-		  -I  Install dotfiles.
-		  -V  View files whose paths relative to the archive root match PATTERN.
-		      Omit PATTERN to list file names.
+		  -I  Run installer from a temporary directory, ejecting the runtime. Any
+		      arguments after -- are forwarded to the installer.
+		  -V  View files whose paths match PATTERN. Omit PATTERN to list file names.
 		  -h  Show help and exit.
 
 		Options:
-		  -d PATH   Directory path used to store dotfiles/. Defaults to
-		            \$HOME/.local/opt.
-		  -m        Manual mode, do not invoke the installation script.
+		  -d PATH   Extract files to PATH without running the installer. PATH must
+		            not exist.
 		  -p PAGER  Pager to use for viewing files. Defaults to $default_pager.
 
 		Examples:
-		  bash <(curl -fsSL https://mtth.github.io/x/dotfiles.sh) -I
+		  bash <(curl -fsSL https://mtth.github.io/x/dotfiles.sh) -I # Bash
+		  bash (curl -fsSL https://mtth.github.io/x/dotfiles.sh | psub) -I # Fish
 	EOF
 	exit "${1:-2}"
 }
@@ -43,29 +43,36 @@ usage() { # [CODE] /
 main() { # ... /
 	local \
 			cmd='' \
-			OPT_pager="$default_pager" OPT_run_install=1 \
-			OPT_workdir="$HOME/.local/opt" \
-			opt tmpdir
-	while getopts :IVd:hmp: opt "$@"; do
+			OPT_pager="$default_pager" \
+			OPT_target='' \
+			opt tmpdir next=1
+	while getopts :IVd:hp: opt "$@"; do
 		case "$opt" in
 			I) cmd=INSTALL ;;
 			V) cmd=VIEW ;;
-			d) OPT_workdir="$OPTARG" ;;
+			d)
+				[[ -n $OPTARG ]] || fail 'empty target directory' 2
+				OPT_target="$OPTARG"
+				;;
 			h) usage 0 ;;
-			m) OPT_run_install=0 ;;
 			p) OPT_pager="$OPTARG" ;;
 			:) fail "missing value for -$OPTARG" 2 ;;
 			\?) fail "unknown option: -$OPTARG" 2 ;;
 			*) fail "unhandled option: -$opt" ;;
 		esac
+		next=$OPTIND
 	done
 	shift $(( OPTIND-1 ))
 	[[ -n $cmd ]] || usage 2
 
 	case "$cmd" in
 		INSTALL)
-			(( $# == 0 )) || fail 'expected 0 arguments' 2
-			check_destination "$OPT_workdir/dotfiles"
+			# getopts consumes -- when it stops parsing options.
+			(( $# == 0 || OPTIND > next )) || fail 'use -- before installer arguments' 2
+			if [[ -n $OPT_target ]]; then
+				(( $# == 0 )) || fail '-d takes no installer arguments' 2
+				[[ ! -e $OPT_target && ! -L $OPT_target ]] || fail "already exists: $OPT_target"
+			fi
 			;;
 		VIEW)
 			(( $# <= 1 )) || fail 'expected 0 or 1 arguments' 2
@@ -80,7 +87,7 @@ main() { # ... /
 	verify_snapshot "$tmpdir"
 
 	case "$cmd" in
-		INSTALL) install "$tmpdir/verified.tar.gz" ;;
+		INSTALL) install "$tmpdir" "$@" ;;
 		VIEW) view "$tmpdir" "${1:-}" ;;
 	esac
 }
@@ -132,26 +139,23 @@ verify_snapshot() { # TMPDIR /
 	fi
 }
 
-check_destination() { # PATH /
-	[[ ! -e $1 && ! -L $1 ]] || fail "already exists: $1"
-}
-
-install() { # ARCHIVE /
-	local archive="$1" destination="$OPT_workdir/dotfiles"
-	mkdir -p -- "$OPT_workdir"
+install() { # TMPDIR [ARG...] /
+	local tmpdir="$1" destination="${OPT_target:-$1/dotfiles}"
+	shift
+	if [[ -n $OPT_target ]]; then
+		mkdir -p -- "$(dirname -- "$destination")"
+	fi
 	mkdir -- "$destination" || fail "could not create $destination"
-	if ! tar -xzf "$archive" -C "$destination" \
+	if ! tar -xzf "$tmpdir/verified.tar.gz" -C "$destination" \
 			|| [[ ! -x $destination/install.sh ]]; then
 		rm -rf -- "$destination"
 		fail 'could not extract dotfiles snapshot'
 	fi
-	printf 'dotfiles imported to %s\n' "$destination"
-
-	if (( OPT_run_install )); then
-		(
-			CDPATH='' cd -- "$OPT_workdir"
-			dotfiles/install.sh
-		)
+	if [[ -n $OPT_target ]]; then
+		printf 'dotfiles imported to %s\n' "$destination"
+	else
+		# A linked runtime would break when the temporary snapshot is removed.
+		"$destination/install.sh" -e "$@"
 	fi
 }
 

@@ -80,6 +80,9 @@ setup() {
 	cat >"$root/fixture/install.sh" <<-'FIXTURE'
 	#!/usr/bin/env bash
 	printf '%s\n' install >>"$TEST_ROOT/calls"
+	printf '%s\n' "$0" >"$TEST_ROOT/installer"
+	pwd -P >"$TEST_ROOT/cwd"
+	printf '<%s>\n' "$@" >"$TEST_ROOT/args"
 	[[ $TEST_FAILURE != install ]]
 	FIXTURE
 	chmod +x "$root/fixture/install.sh"
@@ -99,7 +102,7 @@ teardown() {
 
 dotfiles() { # ... /
 	: >"$root/calls"
-	PATH="$root/bin:$PATH" TMPDIR="$TEST_TMPDIR" bash "$script" "$@"
+	HOME="$root/home" PATH="$root/bin:$PATH" TMPDIR="$TEST_TMPDIR" bash "$script" "$@"
 }
 
 assert_no_payload_calls() { # /
@@ -109,16 +112,60 @@ assert_no_payload_calls() { # /
 	fi
 }
 
-@test "offline: manual installation extracts only after verification" {
-	run -0 dotfiles -I -m -d "$root/manual"
-	test -x "$root/manual/dotfiles/install.sh"
-	cmp "$root/fixture/resources/Brewfile" "$root/manual/dotfiles/resources/Brewfile"
+@test "offline: -d extracts only after verification and skips installation" {
+	run -0 dotfiles -I -d "$root/manual"
+	test -x "$root/manual/install.sh"
+	cmp "$root/fixture/resources/Brewfile" "$root/manual/resources/Brewfile"
 	[[ $(tail -n 2 "$root/calls") == $'verified\ntar' ]]
 }
 
-@test "offline: automatic installation runs the installer" {
-	run -0 dotfiles -I -d "$root/auto"
+@test "offline: default installation is standalone and repeatable" {
+	local target="$root/home/.local/opt/dotfiles"
+	mkdir -p "$target"
+	touch "$target/keep"
+	for _ in 1 2; do
+		run -0 dotfiles -I
+		grep -qx install "$root/calls"
+		[[ $(<"$root/args") == '<-e>' ]]
+		[[ $(<"$root/installer") == "$TEST_TMPDIR"/dotfiles.*/dotfiles/install.sh ]]
+		[[ -z $(ls -A -- "$TEST_TMPDIR") ]]
+		test -f "$target/keep"
+	done
+}
+
+@test "offline: default installation cleans up on installer failure" {
+	TEST_FAILURE=install
+	run -1 dotfiles -I
 	grep -qx install "$root/calls"
+}
+
+@test "offline: -d creates a nested relative destination" {
+	cd "$root"
+	run -0 dotfiles -I -d 'nested/snapshot dir'
+	test -x 'nested/snapshot dir/install.sh'
+	test ! -e "$root/installer"
+}
+
+@test "offline: forwards installer arguments after --" {
+	cd "$root"
+	run -0 dotfiles -I -- -d -ff -u 'a b' -s '*' ''
+	[[ $(<"$root/args") == $'<-e>\n<-d>\n<-ff>\n<-u>\n<a b>\n<-s>\n<*>\n<>' ]]
+	[[ $(<"$root/cwd") == "$root" ]]
+	for operation in -C -R; do
+		run -0 dotfiles -I -- "$operation"
+		[[ $(<"$root/args") == $'<-e>\n'"<$operation>" ]]
+	done
+}
+
+@test "offline: rejects invalid install arguments before downloading" {
+	run -2 dotfiles -I -m
+	test ! -s "$root/calls"
+	run -2 dotfiles -I -d "$root/manual" -- -f
+	test ! -s "$root/calls"
+	run -2 dotfiles -I unexpected
+	test ! -s "$root/calls"
+	run -2 dotfiles -I -d ''
+	test ! -s "$root/calls"
 }
 
 @test "offline: lists files with modern and legacy GnuPG" {
@@ -161,16 +208,15 @@ assert_no_payload_calls() { # /
 }
 
 @test "offline: rejects an existing directory before downloading" {
-	mkdir -p "$root/manual/dotfiles"
+	mkdir -p "$root/manual"
 	run ! dotfiles -I -d "$root/manual"
 	test ! -s "$root/calls"
 }
 
 @test "offline: preserves a dangling symlink and skips downloads" {
-	mkdir "$root/symlink"
-	ln -s missing "$root/symlink/dotfiles"
+	ln -s missing "$root/symlink"
 	run ! dotfiles -I -d "$root/symlink"
-	test -L "$root/symlink/dotfiles"
+	test -L "$root/symlink"
 	test ! -s "$root/calls"
 }
 
@@ -200,16 +246,10 @@ assert_no_payload_calls() { # /
 	done
 }
 
-@test "offline: keeps extracted files when the installer fails" {
-	TEST_FAILURE=install
-	run ! dotfiles -I -d "$root/install-fails"
-	test -x "$root/install-fails/dotfiles/install.sh"
-}
-
 @test "offline: removes a failed extraction" {
 	printf 'not a tar archive\n' >"$root/archive.tar.gz"
 	run ! dotfiles -I -d "$root/bad-archive"
-	test ! -e "$root/bad-archive/dotfiles"
+	test ! -e "$root/bad-archive"
 }
 
 @test "real GnuPG accepts only the pinned signer" {
