@@ -53,11 +53,11 @@ fail_gpg() { # LOG MSG /
 }
 
 download_and_verify_archive() { # TMPDIR /
-	local root="$1" key_url options
+	local root="$1"
 	local log="$root/gpg.log"
 	local gpg_opts=(--no-options --batch --no-autostart --homedir "$root")
-	local verify_opts=()
-	key_url="https://keys.openpgp.org/vks/v1/by-fingerprint/$gpg_fingerprint"
+
+	local key_url="https://keys.openpgp.org/vks/v1/by-fingerprint/$gpg_fingerprint"
 	curl -q -fsSL "$key_url" -o "$root/signing-key.asc" \
 			|| fail 'could not download signing key'
 	gpg "${gpg_opts[@]}" --import "$root/signing-key.asc" 2>"$log" \
@@ -65,6 +65,8 @@ download_and_verify_archive() { # TMPDIR /
 	curl -q -fsSL "$gist_url/raw/dotfiles.tar.gz.asc" -o "$root/snapshot.asc" \
 			|| fail 'could not download snapshot'
 
+	local options
+	local verify_opts=()
 	options="$(gpg --no-options --dump-options 2>"$log")" \
 			|| fail_gpg "$log" 'could not read GnuPG options'
 	if grep -Fxq -- --assert-signer <<<"$options"; then
@@ -122,16 +124,12 @@ view() ( # TMPDIR PATTERN /
 			|| fail 'no matching files'
 		mkdir dotfiles
 		tar -xzf verified.tar.gz -C dotfiles -T names.txt
-		# Let the shell parse pager options, keeping file names as separate arguments.
 		find dotfiles -type f -print0 | xargs -0 sh -c "${PAGER:-less}"' "$@"' sh
 	fi
 )
 
 main() { # ... /
-	local \
-			cmd='' \
-			OPT_target='' \
-			opt
+	local cmd='' OPT_target='' opt
 	while getopts :IVd:h opt "$@"; do
 		case "$opt" in
 			I) cmd=INSTALL ;;
