@@ -127,7 +127,7 @@ assert_no_payload_calls() { # /
 		run -0 dotfiles -I
 		grep -qx install "$root/calls"
 		[[ $(<"$root/args") == '<-e>' ]]
-		[[ $(<"$root/installer") == "$TEST_TMPDIR"/dotfiles.*/dotfiles/install.sh ]]
+		[[ $(<"$root/installer") == "$TEST_TMPDIR"/dotfiles.*/extracted/install.sh ]]
 		[[ -z $(ls -A -- "$TEST_TMPDIR") ]]
 		test -f "$target/keep"
 	done
