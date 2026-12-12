@@ -10,14 +10,14 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y bats
       - run: |
           bash -n x/dotfiles.sh
-          bash -n .github/tests/dotfiles.sh
-          shellcheck x/dotfiles.sh .github/tests/dotfiles.sh
-          bash .github/tests/dotfiles.sh
+          shellcheck x/dotfiles.sh .github/tests/dotfiles.bats
+          bats .github/tests/dotfiles.bats
       - name: Test with Debian 12 GnuPG
         run: |
           docker run --rm --volume "$PWD:/repo:ro" --workdir /repo debian:12 \
             bash -ec 'apt-get update -qq &&
-              apt-get install -y --no-install-recommends gnupg &&
-              bash .github/tests/dotfiles.sh'
+              apt-get install -y --no-install-recommends bats gnupg &&
+              bats .github/tests/dotfiles.bats'
