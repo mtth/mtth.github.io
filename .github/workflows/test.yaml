@@ -1,23 +1,33 @@
 name: Test
-
-on: [push, pull_request]
-
+on:
+  push:
+    branches: [master]
+  pull_request:
 permissions:
   contents: read
-
 jobs:
-  dotfiles:
+  shellcheck:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - run: sudo apt-get update -qq && sudo apt-get install -y bats
-      - run: |
-          bash -n x/dotfiles.sh
-          shellcheck x/dotfiles.sh .github/tests/dotfiles.bats
-          bats .github/tests/dotfiles.bats
-      - name: Test with Debian 12 GnuPG
+      - name: Check out code
+        uses: actions/checkout@v4
+      - name: Run ShellCheck
+        uses: ludeeus/action-shellcheck@master
+        with:
+          additional_files: .bats
+  dotfiles:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:24.04', 'debian:12']
+    container: ${{ matrix.image }}
+    steps:
+      - name: Install dependencies
         run: |
-          docker run --rm --volume "$PWD:/repo:ro" --workdir /repo debian:12 \
-            bash -ec 'apt-get update -qq &&
-              apt-get install -y --no-install-recommends bats gnupg &&
-              bats .github/tests/dotfiles.bats'
+          apt-get update -qq
+          apt-get install -y --no-install-recommends bats ca-certificates git gnupg
+      - name: Check out
+        uses: actions/checkout@v4
+      - name: Run Bats
+        run: bats .github/tests/dotfiles.bats
