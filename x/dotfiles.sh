@@ -3,14 +3,12 @@
 set -o errexit
 set -o nounset
 set -o pipefail
-shopt -s nullglob
-
 gist_url=https://gist.githubusercontent.com/mtth/79f9e30413a4cb8b1a9fc3fe66cdf5e5
-gpg_fingerprint=5AA4C330351F0BCD
+gpg_fingerprint=94EF54462AC4228840C62D985AA4C330351F0BCD
 
 default_pager=less
 
-usage() {
+usage() { # [CODE] /
 	local name="${0##*/}"
 	cat <<-EOF
 		Dotfiles installation utility
@@ -20,8 +18,8 @@ usage() {
 		more information.
 
 		Synopsis:
-		  $name -I [-kmd PATH]
-		  $name -V [-kp PAGER] [PATTERN]
+		  $name -I [-m] [-d PATH]
+		  $name -V [-p PAGER] [PATTERN]
 		  $name -h
 
 		Commands:
@@ -33,98 +31,136 @@ usage() {
 		Options:
 		  -d PATH   Directory path used to store dotfiles/. Defaults to
 		            \$HOME/.local/opt.
-		  -k        Always import GPG key, even if it already exists.
 		  -m        Manual mode, do not invoke the installation script.
 		  -p PAGER  Pager to use for viewing files. Defaults to $default_pager.
 
 		Examples:
-		  bash <(curl -s https://mtth.github.io/x/dotfiles.sh) -I
+		  bash <(curl -fsSL https://mtth.github.io/x/dotfiles.sh) -I
 	EOF
 	exit "${1:-2}"
 }
 
-main() {
+main() { # ... /
 	local \
 			cmd='' \
-			OPT_import_key=0 pager="$default_pager" OPT_run_install=1 \
+			OPT_pager="$default_pager" OPT_run_install=1 \
 			OPT_workdir="$HOME/.local/opt" \
-			opt
-	while getopts :IVd:hkmp: opt "$@"; do
+			opt tmpdir
+	while getopts :IVd:hmp: opt "$@"; do
 		case "$opt" in
 			I) cmd=INSTALL ;;
 			V) cmd=VIEW ;;
 			d) OPT_workdir="$OPTARG" ;;
 			h) usage 0 ;;
-			k) OPT_import_key=1 ;;
 			m) OPT_run_install=0 ;;
-			p) pager="$OPTARG" ;;
-			*) fail "unknown option: $OPTARG" ;;
+			p) OPT_pager="$OPTARG" ;;
+			:) fail "missing value for -$OPTARG" 2 ;;
+			\?) fail "unknown option: -$OPTARG" 2 ;;
+			*) fail "unhandled option: -$opt" ;;
 		esac
 	done
 	shift $(( OPTIND-1 ))
 	[[ -n $cmd ]] || usage 2
 
-	ensure_key
-
 	case "$cmd" in
 		INSTALL)
-			(( $# == 0 )) || fail 'expected 0 arguments'
-			install
+			(( $# == 0 )) || fail 'expected 0 arguments' 2
+			check_destination "$OPT_workdir/dotfiles"
 			;;
 		VIEW)
-			(( $# <= 1 )) || fail 'expected 0 or 1 arguments'
-			view "${1:-}"
+			(( $# <= 1 )) || fail 'expected 0 or 1 arguments' 2
 			;;
 		*) fail 'unexpected command' ;;
 	esac
+	tmpdir="$(mktemp -d -- "${TMPDIR:-/tmp}/dotfiles.XXXXXX")"
+	[[ $tmpdir == /* ]] || tmpdir="$PWD/$tmpdir"
+	# Save the quoted path before the local variable goes out of scope.
+	# shellcheck disable=SC2064
+	trap "$(printf 'rm -rf -- %q' "$tmpdir")" EXIT
+	verify_snapshot "$tmpdir"
+
+	case "$cmd" in
+		INSTALL) install "$tmpdir/verified.tar.gz" ;;
+		VIEW) view "$tmpdir" "${1:-}" ;;
+	esac
 }
 
-fail() { # MSG
-	printf 'error: %s\n' "$1" >&2 && exit 1
+fail() { # MSG [CODE] /
+	printf 'error: %s\n' "$1" >&2
+	exit "${2:-1}"
 }
 
-ensure_key() {
-	if gpg -k "$gpg_fingerprint" &>/dev/null && (( ! OPT_import_key )); then
-		return
+verify_snapshot() { # TMPDIR /
+	local root="$1" key_url options
+	local gpg_opts=(--no-options --batch --no-autostart --homedir "$root")
+	local verify_opts=()
+	key_url="https://keys.openpgp.org/vks/v1/by-fingerprint/$gpg_fingerprint"
+	curl -q -fsSL "$key_url" -o "$root/signing-key.asc" \
+			|| fail 'could not download signing key'
+	gpg "${gpg_opts[@]}" --import "$root/signing-key.asc" \
+			|| fail 'could not import signing key'
+	curl -q -fsSL "$gist_url/raw/dotfiles.tar.gz.asc" -o "$root/snapshot.asc" \
+			|| fail 'could not download snapshot'
+
+	options="$(gpg --no-options --dump-options)" \
+			|| fail 'could not read GnuPG options'
+	if grep -Fxq -- --assert-signer <<<"$options"; then
+		verify_opts=(--assert-signer "$gpg_fingerprint")
+	else
+		verify_opts=(--status-fd 3)
 	fi
-	gpg --keyserver hkps://keys.openpgp.org --recv-keys "$gpg_fingerprint"
+	if ! gpg "${gpg_opts[@]}" "${verify_opts[@]}" --output - \
+			--verify "$root/snapshot.asc" >"$root/verified.tar.gz" \
+			3>"$root/status"; then
+		fail 'snapshot signature verification failed'
+	fi
+	if [[ ${verify_opts[0]} == --status-fd ]]; then
+		# VALIDSIG reports the primary fingerprint after the signature fields.
+		# It can also accompany a cryptographically valid but unusable signature.
+		awk -v fingerprint="$gpg_fingerprint" '
+			$1 != "[GNUPG:]" { next }
+			$2 == "VALIDSIG" && $12 == fingerprint { matched = 1 }
+			$2 ~ /^(BADSIG|ERRSIG|EXPSIG|EXPKEYSIG|REVKEYSIG)$/ { invalid = 1 }
+			END { exit (!matched || invalid) }
+		' "$root/status" || fail 'snapshot signature verification failed'
+	fi
 }
 
-install() {
-	mkdir -p "$OPT_workdir"
-	cd "$OPT_workdir"
+check_destination() { # PATH /
+	[[ ! -e $1 && ! -L $1 ]] || fail "already exists: $1"
+}
 
-	curl -s "$gist_url/raw/dotfiles.tar.gz.asc" \
-		| gpg --decrypt \
-		| tar --extract --gunzip
-	(( PIPESTATUS[1] == 0 )) || fail 'Invalid signature'
-	printf 'dotfiles imported to %s\n' "$OPT_workdir/dotfiles"
+install() { # ARCHIVE /
+	local archive="$1" destination="$OPT_workdir/dotfiles"
+	mkdir -p -- "$OPT_workdir"
+	mkdir -- "$destination" || fail "could not create $destination"
+	if ! tar -xzf "$archive" -C "$destination" --strip-components 1 dotfiles \
+			|| [[ ! -x $destination/install.sh ]]; then
+		rm -rf -- "$destination"
+		fail 'could not extract dotfiles snapshot'
+	fi
+	printf 'dotfiles imported to %s\n' "$destination"
 
 	if (( OPT_run_install )); then
-		dotfiles/install.sh
+		(
+			CDPATH='' cd -- "$OPT_workdir"
+			dotfiles/install.sh
+		)
 	fi
 }
 
-view() { # PATTERN
-	local pattern="$1" tmpdir
-	tmpdir="$(mktemp -d --tmpdir dotfiles.XXXXX)"
-	trap "rm -rf '$tmpdir'" EXIT
-	cd "$tmpdir"
-
-	if ! curl -s "$gist_url/raw/dotfiles.tar.gz.asc" \
-			| gpg -q --decrypt >dotfiles.tar.gz 2>errors.txt; then
-		cat errors.txt
-		fail 'invalid signature'
-	fi
+view() ( # TMPDIR PATTERN /
+	local root="$1" pattern="$2"
+	cd -- "$root"
 
 	if [[ -z $pattern ]]; then
-		tar -tzf dotfiles.tar.gz | grep -Ev '/$'
+		tar -tzf verified.tar.gz | grep -Ev '/$'
 	else
-		tar -tzf dotfiles.tar.gz | grep -E "$pattern" | grep -Ev '/$' >names.txt \
+		tar -tzf verified.tar.gz | grep -E -e "$pattern" | grep -Ev '/$' >names.txt \
 			|| fail 'no matching files'
-		tar -xzf dotfiles.tar.gz -T names.txt
-		find dotfiles -type f -print0 | xargs -0 "$pager"
+		tar -xzf verified.tar.gz -T names.txt
+		find dotfiles -type f -print0 | xargs -0 "$OPT_pager"
 	fi
-}
+)
 
 main "$@"
