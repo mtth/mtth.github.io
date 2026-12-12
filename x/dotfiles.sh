@@ -92,7 +92,7 @@ download_and_verify_archive() { # TMPDIR /
 }
 
 install() { # TMPDIR [ARG...] /
-	local tmpdir="$1" destination="${OPT_target:-$1/dotfiles}"
+	local tmpdir="$1" destination="${OPT_target:-$1/extracted}"
 	shift
 
 	if [[ -n $OPT_target ]]; then
@@ -114,18 +114,26 @@ install() { # TMPDIR [ARG...] /
 }
 
 view() ( # TMPDIR PATTERN /
-	local root="$1" pattern="$2"
+	local root="$1" pattern="$2" path matches=()
 	cd -- "$root"
+	mkdir extracted
+	tar -xzf verified.tar.gz -C extracted
+	cd ./extracted
 
-	if [[ -z $pattern ]]; then
-		tar -tzf verified.tar.gz | grep -Ev '/$'
-	else
-		tar -tzf verified.tar.gz | grep -E -e "$pattern" | grep -Ev '/$' >names.txt \
-			|| fail 'no matching files'
-		mkdir dotfiles
-		tar -xzf verified.tar.gz -C dotfiles -T names.txt
-		find dotfiles -type f -print0 | xargs -0 sh -c "${PAGER:-less}"' "$@"' sh
-	fi
+	find . -type f -print0 >../names
+	while IFS= read -r -d '' path; do
+		# shellcheck disable=SC2319 # =~ returns 2 for an invalid regex.
+		if [[ -z $pattern ]]; then
+			printf '%s\n' "${path#./}"
+		elif [[ ${path#./} =~ $pattern ]]; then
+			matches+=("$path")
+		elif (( $? == 2 )); then
+			fail 'invalid pattern'
+		fi
+	done <../names
+	[[ -n $pattern ]] || return 0
+	(( ${#matches[@]} )) || fail 'no matching files'
+	sh -c "${PAGER:-less}"' "$@"' sh "${matches[@]}"
 )
 
 main() { # ... /
