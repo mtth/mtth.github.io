@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2064
 
 set -o errexit
 set -o nounset
@@ -6,7 +7,6 @@ set -o pipefail
 
 gist_url=https://gist.githubusercontent.com/mtth/79f9e30413a4cb8b1a9fc3fe66cdf5e5
 gpg_fingerprint=94EF54462AC4228840C62D985AA4C330351F0BCD
-default_pager=less
 
 usage() { # [CODE] /
 	local name="${0##*/}"
@@ -19,7 +19,7 @@ usage() { # [CODE] /
 
 		Synopsis:
 		  $name -I [-d PATH | -- ARG...]
-		  $name -V [-p PAGER] [PATTERN]
+		  $name -V [PATTERN]
 		  $name -h
 
 		Commands:
@@ -31,65 +31,15 @@ usage() { # [CODE] /
 		Options:
 		  -d PATH   Extract files to PATH without running the installer. PATH must
 		            not exist.
-		  -p PAGER  Pager to use for viewing files. Defaults to $default_pager.
+
+		Environment:
+		  PAGER     Command for viewing matching files. Defaults to less.
 
 		Examples:
 		  bash <(curl -fsSL https://mtth.github.io/x/dotfiles.sh) -I # Bash
 		  bash (curl -fsSL https://mtth.github.io/x/dotfiles.sh | psub) -I # Fish
 	EOF
 	exit "${1:-2}"
-}
-
-main() { # ... /
-	local \
-			cmd='' \
-			OPT_pager="$default_pager" \
-			OPT_target='' \
-			opt tmpdir next=1
-	while getopts :IVd:hp: opt "$@"; do
-		case "$opt" in
-			I) cmd=INSTALL ;;
-			V) cmd=VIEW ;;
-			d)
-				[[ -n $OPTARG ]] || fail 'empty target directory' 2
-				OPT_target="$OPTARG"
-				;;
-			h) usage 0 ;;
-			p) OPT_pager="$OPTARG" ;;
-			:) fail "missing value for -$OPTARG" 2 ;;
-			\?) fail "unknown option: -$OPTARG" 2 ;;
-			*) fail "unhandled option: -$opt" ;;
-		esac
-		next=$OPTIND
-	done
-	shift $(( OPTIND-1 ))
-	[[ -n $cmd ]] || usage 2
-
-	case "$cmd" in
-		INSTALL)
-			# getopts consumes -- when it stops parsing options.
-			(( $# == 0 || OPTIND > next )) || fail 'use -- before installer arguments' 2
-			if [[ -n $OPT_target ]]; then
-				(( $# == 0 )) || fail '-d takes no installer arguments' 2
-				[[ ! -e $OPT_target && ! -L $OPT_target ]] || fail "already exists: $OPT_target"
-			fi
-			;;
-		VIEW)
-			(( $# <= 1 )) || fail 'expected 0 or 1 arguments' 2
-			;;
-		*) fail 'unexpected command' ;;
-	esac
-	tmpdir="$(mktemp -d -- "${TMPDIR:-/tmp}/dotfiles.XXXXXX")"
-	[[ $tmpdir == /* ]] || tmpdir="$PWD/$tmpdir"
-	# Save the quoted path before the local variable goes out of scope.
-	# shellcheck disable=SC2064
-	trap "$(printf 'rm -rf -- %q' "$tmpdir")" EXIT
-	verify_snapshot "$tmpdir"
-
-	case "$cmd" in
-		INSTALL) install "$tmpdir" "$@" ;;
-		VIEW) view "$tmpdir" "${1:-}" ;;
-	esac
 }
 
 fail() { # MSG [CODE] /
@@ -102,7 +52,7 @@ fail_gpg() { # LOG MSG /
 	fail "$2"
 }
 
-verify_snapshot() { # TMPDIR /
+download_and_verify_archive() { # TMPDIR /
 	local root="$1" key_url options
 	local log="$root/gpg.log"
 	local gpg_opts=(--no-options --batch --no-autostart --homedir "$root")
@@ -142,19 +92,21 @@ verify_snapshot() { # TMPDIR /
 install() { # TMPDIR [ARG...] /
 	local tmpdir="$1" destination="${OPT_target:-$1/dotfiles}"
 	shift
+
 	if [[ -n $OPT_target ]]; then
 		mkdir -p -- "$(dirname -- "$destination")"
 	fi
 	mkdir -- "$destination" || fail "could not create $destination"
+
 	if ! tar -xzf "$tmpdir/verified.tar.gz" -C "$destination" \
 			|| [[ ! -x $destination/install.sh ]]; then
 		rm -rf -- "$destination"
 		fail 'could not extract dotfiles snapshot'
 	fi
+
 	if [[ -n $OPT_target ]]; then
 		printf 'dotfiles imported to %s\n' "$destination"
 	else
-		# A linked runtime would break when the temporary snapshot is removed.
 		"$destination/install.sh" -e "$@"
 	fi
 }
@@ -170,8 +122,56 @@ view() ( # TMPDIR PATTERN /
 			|| fail 'no matching files'
 		mkdir dotfiles
 		tar -xzf verified.tar.gz -C dotfiles -T names.txt
-		find dotfiles -type f -print0 | xargs -0 "$OPT_pager"
+		# Let the shell parse pager options, keeping file names as separate arguments.
+		find dotfiles -type f -print0 | xargs -0 sh -c "${PAGER:-less}"' "$@"' sh
 	fi
 )
+
+main() { # ... /
+	local \
+			cmd='' \
+			OPT_target='' \
+			opt
+	while getopts :IVd:h opt "$@"; do
+		case "$opt" in
+			I) cmd=INSTALL ;;
+			V) cmd=VIEW ;;
+			d)
+				[[ -n $OPTARG ]] || fail 'empty target directory' 2
+				OPT_target="$OPTARG"
+				;;
+			h) usage 0 ;;
+			:) fail "missing value for -$OPTARG" 2 ;;
+			\?) fail "unknown option: -$OPTARG" 2 ;;
+			*) fail "unhandled option: -$opt" ;;
+		esac
+	done
+	shift $(( OPTIND-1 ))
+	[[ -n $cmd ]] || usage 2
+
+	case "$cmd" in
+		INSTALL)
+			if [[ -n $OPT_target ]]; then
+				(( $# == 0 )) || fail '-d takes no installer arguments' 2
+				[[ ! -e $OPT_target && ! -L $OPT_target ]] \
+						|| fail "already exists: $OPT_target"
+			fi
+			;;
+		VIEW)
+			(( $# <= 1 )) || fail 'expected 0 or 1 arguments' 2
+			;;
+		*) fail 'unexpected command' ;;
+	esac
+
+	local tmpdir
+	tmpdir="$(mktemp -d -- "${TMPDIR:-/tmp}/dotfiles.XXXXXX")"
+	[[ $tmpdir == /* ]] || tmpdir="$PWD/$tmpdir"
+	trap "rm -rf -- $(printf %q "$tmpdir")" EXIT
+	download_and_verify_archive "$tmpdir"
+	case "$cmd" in
+		INSTALL) install "$tmpdir" "$@" ;;
+		VIEW) view "$tmpdir" "${1:-}" ;;
+	esac
+}
 
 main "$@"

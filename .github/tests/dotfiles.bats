@@ -8,7 +8,7 @@ setup() {
 	TEST_TAR="$(command -v tar)"
 	export TEST_ROOT="$root" TEST_TAR
 	export TEST_FINGERPRINT=94EF54462AC4228840C62D985AA4C330351F0BCD
-	export TEST_MODE=modern TEST_FAILURE=none
+	export TEST_MODE=modern TEST_FAILURE=none PAGER=pager
 	export TEST_TMPDIR="$root/tmp' space"
 	mkdir -p "$root/bin" "$root/fixture/resources" "$TEST_TMPDIR"
 
@@ -70,11 +70,11 @@ setup() {
 			printf '%s\n' verified >>"$TEST_ROOT/calls"
 			;;
 		tar) exec "$TEST_TAR" "$@" ;;
-		pager) exec cat "$@" ;;
+		pager|less) exec cat "$@" ;;
 	esac
 	FAKE
 	chmod +x "$root/bin/fake"
-	for name in curl gpg tar pager; do
+	for name in curl gpg tar pager less; do
 		ln -s fake "$root/bin/$name"
 	done
 	cat >"$root/fixture/install.sh" <<-'FIXTURE'
@@ -106,7 +106,7 @@ dotfiles() { # ... /
 }
 
 assert_no_payload_calls() { # /
-	if grep -Ex 'tar|pager|install' "$root/calls"; then
+	if grep -Ex 'tar|pager|less|install' "$root/calls"; then
 		printf 'used an unverified snapshot\n' >&2
 		return 1
 	fi
@@ -157,12 +157,15 @@ assert_no_payload_calls() { # /
 	done
 }
 
+@test "offline: leaves bare arguments for the installer to validate" {
+	run -0 dotfiles -I unexpected
+	[[ $(<"$root/args") == $'<-e>\n<unexpected>' ]]
+}
+
 @test "offline: rejects invalid install arguments before downloading" {
 	run -2 dotfiles -I -m
 	test ! -s "$root/calls"
 	run -2 dotfiles -I -d "$root/manual" -- -f
-	test ! -s "$root/calls"
-	run -2 dotfiles -I unexpected
 	test ! -s "$root/calls"
 	run -2 dotfiles -I -d ''
 	test ! -s "$root/calls"
@@ -191,19 +194,37 @@ assert_no_payload_calls() { # /
 }
 
 @test "offline: pages only the requested archive path" {
-	run -0 dotfiles -V -p pager resources/Brewfile
+	run -0 dotfiles -V resources/Brewfile
 	[[ $output == 'brew contents' ]]
-	run -0 dotfiles -V -p pager '^resources/example file$'
+	run -0 dotfiles -V '^resources/example file$'
 	[[ $output == 'fixture contents' ]]
 }
 
+@test "offline: honors PAGER arguments and keeps paths with spaces intact" {
+	PAGER='pager -n' run -0 dotfiles -V '^resources/example file$'
+	[[ $output == $'     1\tfixture contents' ]]
+}
+
+@test "offline: defaults to less when PAGER is unset or empty" {
+	unset PAGER
+	run -0 dotfiles -V example
+	grep -qx less "$root/calls"
+	PAGER='' run -0 dotfiles -V example
+	grep -qx less "$root/calls"
+}
+
+@test "offline: rejects the removed pager option before downloading" {
+	run -2 dotfiles -V -p pager example
+	test ! -s "$root/calls"
+}
+
 @test "offline: pages all matching files" {
-	run -0 dotfiles -V -p pager '^resources/'
+	run -0 dotfiles -V '^resources/'
 	[[ $(sort <<<"$output") == $'brew contents\nfixture contents' ]]
 }
 
 @test "offline: rejects an unmatched pattern" {
-	run ! dotfiles -V -p pager no-such-file
+	run ! dotfiles -V no-such-file
 	[[ $output == *'no matching files'* ]]
 }
 
@@ -227,7 +248,7 @@ assert_no_payload_calls() { # /
 			run ! dotfiles -I -d "$root/rejected"
 			assert_no_payload_calls
 			test ! -e "$root/rejected"
-			run ! dotfiles -V -p pager example
+			run ! dotfiles -V example
 			assert_no_payload_calls
 			if [[ $TEST_FAILURE == bad-signature ]]; then
 				[[ $(grep -cx verify "$root/calls") == 1 ]]
@@ -240,7 +261,7 @@ assert_no_payload_calls() { # /
 	TEST_MODE=legacy
 	for TEST_FAILURE in wrong-key unsigned BADSIG ERRSIG EXPSIG EXPKEYSIG REVKEYSIG; do
 		printf '%s\n' "$TEST_FAILURE"
-		run ! dotfiles -V -p pager example
+		run ! dotfiles -V example
 		[[ $output == $'gpg: verify\nerror: snapshot signature verification failed' ]]
 		assert_no_payload_calls
 	done
@@ -271,12 +292,12 @@ assert_no_payload_calls() { # /
 	sed "s/^gpg_fingerprint=$pinned$/gpg_fingerprint=$fingerprint/" \
 			"$original" >"$script"
 	TEST_FINGERPRINT="$fingerprint"
-	run -0 dotfiles -V -p pager example
+	run -0 dotfiles -V example
 	[[ $output == 'fixture contents' ]]
 
 	script="$original"
 	TEST_FINGERPRINT="$pinned"
-	run ! dotfiles -V -p pager example
+	run ! dotfiles -V example
 	[[ $output == *'snapshot signature verification failed'* ]]
 	assert_no_payload_calls
 }
