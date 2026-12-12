@@ -10,7 +10,7 @@ setup() {
 	export TEST_FINGERPRINT=94EF54462AC4228840C62D985AA4C330351F0BCD
 	export TEST_MODE=modern TEST_FAILURE=none
 	export TEST_TMPDIR="$root/tmp' space"
-	mkdir -p "$root/bin" "$root/fixture/dotfiles" "$TEST_TMPDIR"
+	mkdir -p "$root/bin" "$root/fixture/resources" "$TEST_TMPDIR"
 
 	cat >"$root/bin/fake" <<-'FAKE'
 	#!/usr/bin/env bash
@@ -77,14 +77,15 @@ setup() {
 	for name in curl gpg tar pager; do
 		ln -s fake "$root/bin/$name"
 	done
-	cat >"$root/fixture/dotfiles/install.sh" <<-'FIXTURE'
+	cat >"$root/fixture/install.sh" <<-'FIXTURE'
 	#!/usr/bin/env bash
 	printf '%s\n' install >>"$TEST_ROOT/calls"
 	[[ $TEST_FAILURE != install ]]
 	FIXTURE
-	chmod +x "$root/fixture/dotfiles/install.sh"
-	printf 'fixture contents\n' >"$root/fixture/dotfiles/example file"
-	"$TEST_TAR" -czf "$root/archive.tar.gz" -C "$root/fixture" dotfiles
+	chmod +x "$root/fixture/install.sh"
+	printf 'brew contents\n' >"$root/fixture/resources/Brewfile"
+	printf 'fixture contents\n' >"$root/fixture/resources/example file"
+	"$TEST_TAR" -czf "$root/archive.tar.gz" -C "$root/fixture" install.sh resources
 	: >"$root/signing-key.asc"
 	: >"$root/snapshot.asc"
 }
@@ -111,6 +112,7 @@ assert_no_payload_calls() { # /
 @test "offline: manual installation extracts only after verification" {
 	run -0 dotfiles -I -m -d "$root/manual"
 	test -x "$root/manual/dotfiles/install.sh"
+	cmp "$root/fixture/resources/Brewfile" "$root/manual/dotfiles/resources/Brewfile"
 	[[ $(tail -n 2 "$root/calls") == $'verified\ntar' ]]
 }
 
@@ -123,7 +125,7 @@ assert_no_payload_calls() { # /
 	for TEST_MODE in modern legacy; do
 		run -0 dotfiles -V
 		[[ $output != *'gpg:'* ]]
-		grep -Fxq 'dotfiles/example file' <<<"$output"
+		grep -Fxq 'resources/Brewfile' <<<"$output"
 	done
 }
 
@@ -141,9 +143,16 @@ assert_no_payload_calls() { # /
 	done
 }
 
-@test "offline: pages matching file contents" {
-	run -0 dotfiles -V -p pager '^dotfiles/example file$'
+@test "offline: pages only the requested archive path" {
+	run -0 dotfiles -V -p pager resources/Brewfile
+	[[ $output == 'brew contents' ]]
+	run -0 dotfiles -V -p pager '^resources/example file$'
 	[[ $output == 'fixture contents' ]]
+}
+
+@test "offline: pages all matching files" {
+	run -0 dotfiles -V -p pager '^resources/'
+	[[ $(sort <<<"$output") == $'brew contents\nfixture contents' ]]
 }
 
 @test "offline: rejects an unmatched pattern" {

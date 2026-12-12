@@ -24,8 +24,8 @@ usage() { # [CODE] /
 
 		Commands:
 		  -I  Install dotfiles.
-		  -V  View the files matching PATTERN within the dotfiles/ folder. If
-		      PATTERN is omitted, the list of file names is displayed.
+		  -V  View files whose paths relative to the archive root match PATTERN.
+		      Omit PATTERN to list file names.
 		  -h  Show help and exit.
 
 		Options:
@@ -140,7 +140,7 @@ install() { # ARCHIVE /
 	local archive="$1" destination="$OPT_workdir/dotfiles"
 	mkdir -p -- "$OPT_workdir"
 	mkdir -- "$destination" || fail "could not create $destination"
-	if ! tar -xzf "$archive" -C "$destination" --strip-components 1 dotfiles \
+	if ! tar -xzf "$archive" -C "$destination" \
 			|| [[ ! -x $destination/install.sh ]]; then
 		rm -rf -- "$destination"
 		fail 'could not extract dotfiles snapshot'
@@ -164,7 +164,8 @@ view() ( # TMPDIR PATTERN /
 	else
 		tar -tzf verified.tar.gz | grep -E -e "$pattern" | grep -Ev '/$' >names.txt \
 			|| fail 'no matching files'
-		tar -xzf verified.tar.gz -T names.txt
+		mkdir dotfiles
+		tar -xzf verified.tar.gz -C dotfiles -T names.txt
 		find dotfiles -type f -print0 | xargs -0 "$OPT_pager"
 	fi
 )
