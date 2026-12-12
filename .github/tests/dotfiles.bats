@@ -32,6 +32,8 @@ setup() {
 			;;
 		gpg)
 			if [[ $* == '--no-options --dump-options' ]]; then
+				echo 'gpg: options' >&2
+				[[ $TEST_FAILURE != options ]]
 				if [[ $TEST_MODE == modern ]]; then
 					printf '%s\n' --assert-signer
 				fi
@@ -41,9 +43,11 @@ setup() {
 			[[ $4 == --homedir && $5 == "$TMPDIR"/dotfiles.* ]]
 			shift 5
 			if [[ $1 == --import ]]; then
+				echo 'gpg: import' >&2
 				[[ $TEST_FAILURE != key-import ]]
 				exit
 			fi
+			echo 'gpg: verify' >&2
 			printf '%s\n' verify >>"$TEST_ROOT/calls"
 			cat "$TEST_ROOT/archive.tar.gz"
 			if [[ $TEST_MODE == modern ]]; then
@@ -118,7 +122,22 @@ assert_no_payload_calls() { # /
 @test "offline: lists files with modern and legacy GnuPG" {
 	for TEST_MODE in modern legacy; do
 		run -0 dotfiles -V
+		[[ $output != *'gpg:'* ]]
 		grep -Fxq 'dotfiles/example file' <<<"$output"
+	done
+}
+
+@test "offline: shows diagnostics only from the failed GnuPG step" {
+	TEST_FAILURE=key-import
+	run ! dotfiles -V
+	[[ $output == $'gpg: import\nerror: could not import signing key' ]]
+	TEST_FAILURE=options
+	run ! dotfiles -V
+	[[ $output == $'gpg: options\nerror: could not read GnuPG options' ]]
+	for TEST_MODE in modern legacy; do
+		TEST_FAILURE=bad-signature
+		run ! dotfiles -V
+		[[ $output == $'gpg: verify\nerror: snapshot signature verification failed' ]]
 	done
 }
 
@@ -167,6 +186,7 @@ assert_no_payload_calls() { # /
 	for TEST_FAILURE in wrong-key unsigned BADSIG ERRSIG EXPSIG EXPKEYSIG REVKEYSIG; do
 		printf '%s\n' "$TEST_FAILURE"
 		run ! dotfiles -V -p pager example
+		[[ $output == $'gpg: verify\nerror: snapshot signature verification failed' ]]
 		assert_no_payload_calls
 	done
 }
@@ -203,7 +223,7 @@ assert_no_payload_calls() { # /
 			"$original" >"$script"
 	TEST_FINGERPRINT="$fingerprint"
 	run -0 dotfiles -V -p pager example
-	grep -Fxq 'fixture contents' <<<"$output"
+	[[ $output == 'fixture contents' ]]
 
 	script="$original"
 	TEST_FINGERPRINT="$pinned"

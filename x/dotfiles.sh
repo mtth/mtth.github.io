@@ -90,20 +90,26 @@ fail() { # MSG [CODE] /
 	exit "${2:-1}"
 }
 
+fail_gpg() { # LOG MSG /
+	cat "$1" >&2
+	fail "$2"
+}
+
 verify_snapshot() { # TMPDIR /
 	local root="$1" key_url options
+	local log="$root/gpg.log"
 	local gpg_opts=(--no-options --batch --no-autostart --homedir "$root")
 	local verify_opts=()
 	key_url="https://keys.openpgp.org/vks/v1/by-fingerprint/$gpg_fingerprint"
 	curl -q -fsSL "$key_url" -o "$root/signing-key.asc" \
 			|| fail 'could not download signing key'
-	gpg "${gpg_opts[@]}" --import "$root/signing-key.asc" \
-			|| fail 'could not import signing key'
+	gpg "${gpg_opts[@]}" --import "$root/signing-key.asc" 2>"$log" \
+			|| fail_gpg "$log" 'could not import signing key'
 	curl -q -fsSL "$gist_url/raw/dotfiles.tar.gz.asc" -o "$root/snapshot.asc" \
 			|| fail 'could not download snapshot'
 
-	options="$(gpg --no-options --dump-options)" \
-			|| fail 'could not read GnuPG options'
+	options="$(gpg --no-options --dump-options 2>"$log")" \
+			|| fail_gpg "$log" 'could not read GnuPG options'
 	if grep -Fxq -- --assert-signer <<<"$options"; then
 		verify_opts=(--assert-signer "$gpg_fingerprint")
 	else
@@ -111,8 +117,8 @@ verify_snapshot() { # TMPDIR /
 	fi
 	if ! gpg "${gpg_opts[@]}" "${verify_opts[@]}" --output - \
 			--verify "$root/snapshot.asc" >"$root/verified.tar.gz" \
-			3>"$root/status"; then
-		fail 'snapshot signature verification failed'
+			3>"$root/status" 2>"$log"; then
+		fail_gpg "$log" 'snapshot signature verification failed'
 	fi
 	if [[ ${verify_opts[0]} == --status-fd ]]; then
 		# VALIDSIG reports the primary fingerprint after the signature fields.
@@ -122,7 +128,7 @@ verify_snapshot() { # TMPDIR /
 			$2 == "VALIDSIG" && $12 == fingerprint { matched = 1 }
 			$2 ~ /^(BADSIG|ERRSIG|EXPSIG|EXPKEYSIG|REVKEYSIG)$/ { invalid = 1 }
 			END { exit (!matched || invalid) }
-		' "$root/status" || fail 'snapshot signature verification failed'
+		' "$root/status" || fail_gpg "$log" 'snapshot signature verification failed'
 	fi
 }
 
