@@ -24,13 +24,41 @@ setup() {
 				https://keys.openpgp.org/vks/v1/by-fingerprint/"$TEST_FINGERPRINT")
 					[[ $TEST_FAILURE != key-download ]]
 					cp "$TEST_ROOT/signing-key.asc" "$5" ;;
-				https://gist.githubusercontent.com/mtth/79f9e30413a4cb8b1a9fc3fe66cdf5e5/raw/dotfiles.tar.gz.asc)
+				https://gist.githubusercontent.com/mtth/79f9e30413a4cb8b1a9fc3fe66cdf5e5/raw/dotfiles.tar.gz.gpg.asc)
 					[[ $TEST_FAILURE != snapshot-download ]]
 					cp "$TEST_ROOT/snapshot.asc" "$5" ;;
 				*) exit 99 ;;
 			esac
 			;;
+		secret)
+			echo fixture-passphrase >&2
+			[[ $TEST_FAILURE != empty ]] || exit 0
+			echo fixture-passphrase
+			[[ $TEST_FAILURE != retrieval ]]
+			;;
 		gpg)
+			if [[ $2 == --no-symkey-cache ]]; then
+				[[ $1 == --no-options && $3 == --status-fd && $4 == 3 ]]
+				[[ $5 == --output && $6 == - ]]
+				shift 6
+				echo 'gpg: decrypt' >&2
+				echo decrypt >>"$TEST_ROOT/calls"
+				if [[ $1 == --batch ]]; then
+					[[ $2 == --pinentry-mode && $3 == loopback ]]
+					[[ $4 == --passphrase-fd && $5 == 0 ]]
+					shift 5
+					IFS= read -r secret
+					[[ $secret == fixture-passphrase ]]
+				else
+					echo pinentry >>"$TEST_ROOT/calls"
+				fi
+				[[ $1 == --decrypt && $(<"$2") == encrypted ]]
+				cat "$TEST_ROOT/archive.tar.gz"
+				[[ $TEST_FAILURE != no-status ]] || exit 0
+				echo '[GNUPG:] DECRYPTION_OKAY' >&3
+				[[ $TEST_FAILURE != decrypt ]]
+				exit
+			fi
 			if [[ $* == '--no-options --dump-options' ]]; then
 				echo 'gpg: options' >&2
 				[[ $TEST_FAILURE != options ]]
@@ -49,7 +77,7 @@ setup() {
 			fi
 			echo 'gpg: verify' >&2
 			printf '%s\n' verify >>"$TEST_ROOT/calls"
-			cat "$TEST_ROOT/archive.tar.gz"
+			echo encrypted
 			if [[ $TEST_MODE == modern ]]; then
 				[[ $1 == --assert-signer && $2 == "$TEST_FINGERPRINT" ]]
 			else
@@ -74,11 +102,12 @@ setup() {
 	esac
 	FAKE
 	chmod +x "$root/bin/fake"
-	for name in curl gpg tar pager less; do
+	for name in curl gpg tar pager less secret; do
 		ln -s fake "$root/bin/$name"
 	done
 	cat >"$root/fixture/install.sh" <<-'FIXTURE'
 	#!/usr/bin/env bash
+	if env | grep -Fq fixture-passphrase; then exit 1; fi
 	printf '%s\n' install >>"$TEST_ROOT/calls"
 	printf '%s\n' "$0" >"$TEST_ROOT/installer"
 	pwd -P >"$TEST_ROOT/cwd"
@@ -95,6 +124,7 @@ setup() {
 
 teardown() {
 	if [[ -d $root/signer ]]; then
+		gpgconf --homedir "$root/home" --kill gpg-agent
 		gpgconf --homedir "$root/signer" --kill gpg-agent
 	fi
 	[[ -z $(ls -A -- "$TEST_TMPDIR") ]]
@@ -103,6 +133,12 @@ teardown() {
 dotfiles() { # ... /
 	: >"$root/calls"
 	HOME="$root/home" PATH="$root/bin:$PATH" TMPDIR="$TEST_TMPDIR" bash "$script" "$@"
+}
+
+assert_no_secret_calls() { # /
+	if grep -Ex 'secret|decrypt|pinentry' "$root/calls"; then
+		return 1
+	fi
 }
 
 assert_no_payload_calls() { # /
@@ -116,7 +152,7 @@ assert_no_payload_calls() { # /
 	run -0 dotfiles -I -d "$root/manual"
 	test -x "$root/manual/install.sh"
 	cmp "$root/fixture/resources/Brewfile" "$root/manual/resources/Brewfile"
-	[[ $(tail -n 2 "$root/calls") == $'verified\ntar' ]]
+	[[ $(tail -n 3 "$root/calls") == $'decrypt\npinentry\ntar' ]]
 }
 
 @test "offline: default installation is standalone and repeatable" {
@@ -148,8 +184,8 @@ assert_no_payload_calls() { # /
 
 @test "offline: forwards installer arguments after --" {
 	cd "$root"
-	run -0 dotfiles -I -- -d -ff -u 'a b' -s '*' ''
-	[[ $(<"$root/args") == $'<-e>\n<-d>\n<-ff>\n<-u>\n<a b>\n<-s>\n<*>\n<>' ]]
+	run -0 dotfiles -I -- -d -ff -s 'a b'
+	[[ $(<"$root/args") == $'<-e>\n<-d>\n<-ff>\n<-s>\n<a b>' ]]
 	[[ $(<"$root/cwd") == "$root" ]]
 	for operation in -C -R; do
 		run -0 dotfiles -I -- "$operation"
@@ -213,8 +249,12 @@ assert_no_payload_calls() { # /
 	grep -qx less "$root/calls"
 }
 
-@test "offline: rejects the removed pager option before downloading" {
-	run -2 dotfiles -V -p pager example
+@test "offline: rejects empty or missing passphrase commands before downloading" {
+	run -2 dotfiles -V -p '' example
+	test ! -s "$root/calls"
+	run -2 dotfiles -I -p '  '
+	test ! -s "$root/calls"
+	run -2 dotfiles -I -p
 	test ! -s "$root/calls"
 }
 
@@ -245,10 +285,12 @@ assert_no_payload_calls() { # /
 	for TEST_MODE in modern legacy; do
 		for TEST_FAILURE in key-download key-import snapshot-download bad-signature; do
 			printf '%s %s\n' "$TEST_MODE" "$TEST_FAILURE"
-			run ! dotfiles -I -d "$root/rejected"
+			run ! dotfiles -I -p secret -d "$root/rejected"
+			assert_no_secret_calls
 			assert_no_payload_calls
 			test ! -e "$root/rejected"
 			run ! dotfiles -V example
+			assert_no_secret_calls
 			assert_no_payload_calls
 			if [[ $TEST_FAILURE == bad-signature ]]; then
 				[[ $(grep -cx verify "$root/calls") == 1 ]]
@@ -261,7 +303,8 @@ assert_no_payload_calls() { # /
 	TEST_MODE=legacy
 	for TEST_FAILURE in wrong-key unsigned BADSIG ERRSIG EXPSIG EXPKEYSIG REVKEYSIG; do
 		printf '%s\n' "$TEST_FAILURE"
-		run ! dotfiles -V example
+		run ! dotfiles -V -p secret example
+		assert_no_secret_calls
 		[[ $output == $'gpg: verify\nerror: snapshot signature verification failed' ]]
 		assert_no_payload_calls
 	done
@@ -273,31 +316,102 @@ assert_no_payload_calls() { # /
 	test ! -e "$root/bad-archive"
 }
 
-@test "real GnuPG accepts only the pinned signer" {
+@test "offline: retrieves once after verification for installation, extraction and viewing" {
+	for mode in install extract view; do
+		case "$mode" in
+			install)
+				run -0 dotfiles -I -p secret -- -ff 'a b'
+				[[ $(<"$root/args") == $'<-e>\n<-ff>\n<a b>' ]] ;;
+			extract)
+				run -0 dotfiles -I -p secret -d "$root/manual"
+				test -x "$root/manual/install.sh" ;;
+			view)
+				run -0 dotfiles -V -p secret example
+				[[ $output == 'fixture contents' ]] ;;
+		esac
+		[[ $output != *fixture-passphrase* ]]
+		[[ $(grep -Ex 'verified|secret|pinentry|tar' "$root/calls") == $'verified\nsecret\ntar' ]]
+	done
+}
+
+@test "offline: rejects failed retrieval or incomplete decryption even with readable output" {
+	for TEST_FAILURE in empty retrieval no-status decrypt; do
+		run ! dotfiles -I -p secret -d "$root/manual"
+		[[ $output != *fixture-passphrase* ]]
+		[[ $(grep -Ex 'secret|pinentry' "$root/calls") == secret ]]
+		assert_no_payload_calls
+		test ! -e "$root/manual"
+	done
+	run ! dotfiles -V
+	[[ $output == $'gpg: decrypt\nerror: snapshot decryption failed' ]]
+	assert_no_payload_calls
+}
+
+@test "real GnuPG verifies the pinned signer before pinentry or scripted retrieval" {
 	local fingerprint original="$script" pinned="$TEST_FINGERPRINT"
 	local sign=(gpg --no-options --batch --homedir "$root/signer"
 			--pinentry-mode loopback --passphrase '')
-	mkdir -m 700 "$root/signer"
-	"${sign[@]}" --quick-generate-key \
-			'Snapshot test <snapshot@example.invalid>' ed25519 cert 0 3>&-
+	mkdir -m 700 "$root/signer" "$root/home"
+	export GNUPGHOME="$root/home"
+	printf 'pinentry-program %s/bin/pinentry\n' "$root" >"$GNUPGHOME/gpg-agent.conf"
+	cat >"$root/bin/pinentry" <<-'PINENTRY'
+	#!/bin/bash
+	echo OK
+	while read -r command _; do
+		case "$command" in
+			GETPIN)
+				touch "$HOME/prompted"
+				[[ ! -e $HOME/cancel ]] || { echo 'ERR 83886179 canceled'; exit; }
+				echo 'D fixture-passphrase' ;;
+			BYE) exit ;;
+		esac
+		echo OK
+	done
+	PINENTRY
+	chmod +x "$root/bin/pinentry"
+	"${sign[@]}" --quick-generate-key 'Snapshot test' ed25519 cert 0 3>&-
 	fingerprint="$("${sign[@]}" --with-colons --list-keys |
 			awk -F: '$1 == "fpr" { print $10 }')"
 	"${sign[@]}" --quick-add-key "$fingerprint" ed25519 sign 0
-	"${sign[@]}" --armor --export "$fingerprint" >"$root/signing-key.asc"
-	"${sign[@]}" --armor --output - --sign "$root/archive.tar.gz" \
-			>"$root/snapshot.asc"
+	"${sign[@]}" --quick-generate-key 'Other signer' ed25519 sign 0
+	"${sign[@]}" --armor --export >"$root/signing-key.asc"
+	echo fixture-passphrase | gpg --no-options --batch --homedir "$root/signer" \
+			--pinentry-mode loopback --passphrase-fd 0 --no-symkey-cache \
+			--output "$root/encrypted" --symmetric "$root/archive.tar.gz"
+	"${sign[@]}" --local-user "$fingerprint" --armor --output "$root/valid" --sign "$root/encrypted"
+	"${sign[@]}" --local-user 'Other signer' --armor --output "$root/wrong" --sign "$root/encrypted"
+	sed '3s/^....//' "$root/valid" >"$root/tampered"
 
 	rm -- "$root/bin/gpg"
 	script="$root/dotfiles.sh"
 	sed "s/^gpg_fingerprint=$pinned$/gpg_fingerprint=$fingerprint/" \
 			"$original" >"$script"
 	TEST_FINGERPRINT="$fingerprint"
+	for archive in encrypted wrong tampered; do
+		cp "$root/$archive" "$root/snapshot.asc"
+		run ! dotfiles -V -p secret
+		[[ $output == *'snapshot signature verification failed'* ]]
+		assert_no_secret_calls
+		assert_no_payload_calls
+		run ! dotfiles -V
+		test ! -e "$GNUPGHOME/prompted"
+		assert_no_payload_calls
+	done
+
+	cp "$root/valid" "$root/snapshot.asc"
+	run -0 dotfiles -V -p secret example
+	[[ $output == 'fixture contents' ]]
+	for cmd in 'echo wrong' true 'secret; exit 1'; do
+		run ! dotfiles -I -p "$cmd" -d "$root/manual"
+		[[ $output != *fixture-passphrase* ]]
+		assert_no_payload_calls
+		test ! -e "$root/manual"
+	done
+	test ! -e "$GNUPGHOME/prompted"
 	run -0 dotfiles -V example
 	[[ $output == 'fixture contents' ]]
-
-	script="$original"
-	TEST_FINGERPRINT="$pinned"
-	run ! dotfiles -V example
-	[[ $output == *'snapshot signature verification failed'* ]]
+	test -e "$GNUPGHOME/prompted"
+	touch "$GNUPGHOME/cancel"
+	run ! dotfiles -I
 	assert_no_payload_calls
 }

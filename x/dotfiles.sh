@@ -15,11 +15,11 @@ usage() { # [CODE] /
 
 		This script is useful to set up a development environment. See
 		$gist_url
-		for more information.
+		for more information. Requires curl, tar, and GnuPG.
 
 		Synopsis:
-		  $name -I [-d PATH | -- ARG...]
-		  $name -V [PATTERN]
+		  $name -I [-p COMMAND] [-d PATH | -- ARG...]
+		  $name -V [-p COMMAND] [PATTERN]
 		  $name -h
 
 		Commands:
@@ -29,8 +29,12 @@ usage() { # [CODE] /
 		  -h  Show help and exit.
 
 		Options:
-		  -d PATH   Extract files to PATH without running the installer. PATH must
-		            not exist.
+		  -d PATH     Extract files to PATH without running the installer. PATH must
+		              not exist.
+		  -p COMMAND  Acquire passphrase with a trusted COMMAND (via sh -c, after
+		              verification) rather than via pinentry. It must print the
+		              passphrase on one line. Never include the passphrase in
+		              COMMAND.
 
 		Environment:
 		  PAGER     Command for viewing matching files. Defaults to less.
@@ -62,7 +66,7 @@ download_and_verify_archive() { # TMPDIR /
 			|| fail 'could not download signing key'
 	gpg "${gpg_opts[@]}" --import "$root/signing-key.asc" 2>"$log" \
 			|| fail_gpg "$log" 'could not import signing key'
-	curl -q -fsSL "$gist_url/raw/dotfiles.tar.gz.asc" -o "$root/snapshot.asc" \
+	curl -q -fsSL "$gist_url/raw/dotfiles.tar.gz.gpg.asc" -o "$root/snapshot.asc" \
 			|| fail 'could not download snapshot'
 
 	local options
@@ -75,7 +79,7 @@ download_and_verify_archive() { # TMPDIR /
 		verify_opts=(--status-fd 3)
 	fi
 	if ! gpg "${gpg_opts[@]}" "${verify_opts[@]}" --output - \
-			--verify "$root/snapshot.asc" >"$root/verified.tar.gz" \
+			--verify <"$root/snapshot.asc" >"$root/encrypted" \
 			3>"$root/status" 2>"$log"; then
 		fail_gpg "$log" 'snapshot signature verification failed'
 	fi
@@ -89,6 +93,24 @@ download_and_verify_archive() { # TMPDIR /
 			END { exit (!matched || invalid) }
 		' "$root/status" || fail_gpg "$log" 'snapshot signature verification failed'
 	fi
+}
+
+decrypt_archive() { # TMPDIR /
+	local root="$1" log="$1/gpg.log"
+	# Use the caller's agent for pinentry, separate from the verification keyring.
+	local opts=(--no-options --no-symkey-cache --status-fd 3 --output -)
+	if [[ -n $OPT_passphrase_cmd ]]; then
+		sh -c "$OPT_passphrase_cmd" 2>/dev/null |
+				gpg "${opts[@]}" --batch --pinentry-mode loopback --passphrase-fd 0 \
+						--decrypt "$root/encrypted" >"$root/verified.tar.gz" \
+						3>"$root/status" 2>"$log" \
+				|| fail_gpg "$log" 'passphrase retrieval or snapshot decryption failed'
+	else
+		gpg "${opts[@]}" --decrypt "$root/encrypted" >"$root/verified.tar.gz" \
+				3>"$root/status" 2>"$log" || fail_gpg "$log" 'snapshot decryption failed'
+	fi
+	grep -Fxq '[GNUPG:] DECRYPTION_OKAY' "$root/status" \
+			|| fail_gpg "$log" 'snapshot decryption failed'
 }
 
 install() { # TMPDIR [ARG...] /
@@ -137,14 +159,18 @@ view() ( # TMPDIR PATTERN /
 )
 
 main() { # ... /
-	local cmd='' OPT_target='' opt
-	while getopts :IVd:h opt "$@"; do
+	local cmd='' OPT_passphrase_cmd='' OPT_target='' opt
+	while getopts :IVd:hp: opt "$@"; do
 		case "$opt" in
 			I) cmd=INSTALL ;;
 			V) cmd=VIEW ;;
 			d)
 				[[ -n $OPTARG ]] || fail 'empty target directory' 2
 				OPT_target="$OPTARG"
+				;;
+			p)
+				[[ $OPTARG == *[![:space:]]* ]] || fail 'empty passphrase command' 2
+				OPT_passphrase_cmd="$OPTARG"
 				;;
 			h) usage 0 ;;
 			:) fail "missing value for -$OPTARG" 2 ;;
@@ -174,6 +200,7 @@ main() { # ... /
 	[[ $tmpdir == /* ]] || tmpdir="$PWD/$tmpdir"
 	trap "rm -rf -- $(printf %q "$tmpdir")" EXIT
 	download_and_verify_archive "$tmpdir"
+	decrypt_archive "$tmpdir"
 	case "$cmd" in
 		INSTALL) install "$tmpdir" "$@" ;;
 		VIEW) view "$tmpdir" "${1:-}" ;;
